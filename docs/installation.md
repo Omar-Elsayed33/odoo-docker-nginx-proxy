@@ -1,9 +1,12 @@
 # Installation guide
 
 How to go from `git clone` to a running Odoo. This document covers the
-**local-development** path. For a production VPS deployment, follow
-[production-deployment.md](production-deployment.md) — it picks up
-where this guide ends.
+default **localhost** path. The same `docker-compose.yml` + `.env` also
+run a local domain, the bundled nginx in production, or your own external
+nginx — that selection lives in [deployment-modes.md](deployment-modes.md).
+For a production VPS deployment, follow
+[production-deployment.md](production-deployment.md) — it picks up where
+this guide ends.
 
 ## Contents
 
@@ -73,7 +76,8 @@ file you've already customised. Step by step:
 | 1. Preflight | Verifies `docker`, `openssl`, `bash`, and `docker compose` are on PATH | Fails fast with a clear message if any is missing |
 | 2. `.env` | Copies `.env.example` → `.env` | Leaves an existing `.env` alone |
 | 3. Secrets | Replaces `POSTGRES_PASSWORD` / `ODOO_ADMIN_PASSWD` placeholders with 40-char random strings (`openssl rand -base64 32`) | Leaves any value that doesn't look like the literal placeholder |
-| 4. TLS | Generates a self-signed certificate for `localhost` valid for 365 days into `nginx/certs/` | Leaves real certs in place if `fullchain.pem` + `privkey.pem` already exist |
+| 4. TLS | **Internal-proxy mode only:** generates a self-signed cert (365 days) for `localhost` + `APP_DOMAIN` into `nginx/certs/` | Skips entirely when `PROXY_DRIVER=external` (your own nginx owns the cert); leaves real certs in place if they already exist |
+| 4b. Addons | Validates each non-empty `EXTRA_ADDONS_PATH_1..5` exists on the host | Warns (doesn't abort) if a path is missing |
 | 5. PgBouncer userlist | Generates `pgbouncer/userlist.txt` from `.env` credentials | Leaves an existing non-empty file alone (treats empty as missing — see [troubleshooting.md](troubleshooting.md)) |
 | 6. Compose validate | Runs `docker compose config --quiet` | Reports issues without aborting |
 
@@ -107,6 +111,11 @@ odoo-pgbouncer    Up X minutes (healthy)
 odoo-app          Up X minutes (healthy)
 odoo-nginx        Up X minutes (healthy)
 ```
+
+In **external-proxy mode** (`PROXY_DRIVER=external`) the `odoo-nginx`
+row is absent — the bundled nginx is off by design — and you probe Odoo
+directly (`curl -fsS http://127.0.0.1:8069/web/health`) or through your
+own nginx. See [deployment-modes.md](deployment-modes.md).
 
 If any service is `(unhealthy)` or `Restarting`, see
 [troubleshooting.md](troubleshooting.md).
@@ -153,15 +162,17 @@ per [`nginx/certs/README.md`](../nginx/certs/README.md).
 
 Another service on your machine is using these ports (often a host
 nginx, Apache, or another Docker stack). Either stop the other service
-or change the published port in `.env`:
+or change the bundled nginx's published ports in `.env`:
 
 ```bash
-NGINX_HTTP_PORT=8080
-NGINX_HTTPS_PORT=8443
+APP_HTTP_PORT=8080
+APP_HTTPS_PORT=8443
 ```
 
 Then `./scripts/stop.sh && ./scripts/start.sh`. Access via
-<https://localhost:8443/>.
+<https://localhost:8443/>. (If a host nginx is the conflict and you'd
+rather keep it as your proxy, switch to external mode instead — see
+[deployment-modes.md](deployment-modes.md).)
 
 ---
 

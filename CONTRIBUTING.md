@@ -155,8 +155,9 @@ Falls back to the existing 5 s if unset.
 
 Before requesting review, make sure:
 
-- [ ] `docker compose config --quiet` exits 0 (with and without
-      `docker-compose.prod.yml` if you touched compose).
+- [ ] `docker compose config --quiet` exits 0, and again with
+      `COMPOSE_PROFILES=internal` set, if you touched compose (the
+      single file must parse in both external and internal modes).
 - [ ] `docker compose up -d` brings the stack up clean from a fresh
       `.env.example` if you changed anything install-related.
 - [ ] You can reach the Odoo login page over HTTPS in a browser.

@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — single env-driven compose file (proxy modes + external addons)
+
+- **Unified `docker-compose.yml`** now drives every deployment mode from
+  `.env` alone. Removed `docker-compose.prod.yml` and `.env.prod.example`;
+  there is exactly one compose file and one `.env.example`.
+- **Four deployment modes**, selected by `PROXY_DRIVER` (`internal` /
+  `external`) + `COMPOSE_PROFILES`: localhost, local custom domain,
+  production with the bundled nginx, and production behind an external
+  nginx. New `docs/deployment-modes.md` documents all four, with a sample
+  external nginx server block (websocket → `8072`, app → `8069`).
+- **Bundled nginx is optional**, gated behind the `internal` Compose
+  profile. In external-proxy mode it never starts; Postgres and PgBouncer
+  remain internal-only in every mode.
+- **Odoo published to host loopback** (`ODOO_PUBLISH_IP`, default
+  `127.0.0.1`) on `8069`/`8072`, so a host-level external nginx can reach
+  it; a `proxy` network (`EXTERNAL_PROXY_NETWORK_*`) lets a Docker-based
+  external nginx reach it by service name.
+- **External addons**: mount up to five host paths via
+  `EXTRA_ADDONS_PATH_1..5` (read-only), all pre-wired into `addons_path`.
+  Empty slots mount a placeholder so blank paths never break `up`.
+- **Production hardening folded into the base file** (always on):
+  `cap_drop: [ALL]`, `no-new-privileges`, and env-driven per-container
+  memory limits (`*_MEMORY`). Restart policy and log rotation are env
+  vars (`RESTART_POLICY`, `LOG_MAX_SIZE`/`LOG_MAX_FILE`). CPU limits are
+  intentionally not enforced (portability across machines).
+- **Renamed** nginx host-port vars `NGINX_HTTP_PORT`/`NGINX_HTTPS_PORT` →
+  `APP_HTTP_PORT`/`APP_HTTPS_PORT`.
+- **Mode-aware scripts**: `install.sh` skips TLS generation in external
+  mode and validates external addons paths; `start.sh`/`update.sh` no
+  longer expect the bundled nginx in external mode; `restore.sh` only
+  cycles nginx when it exists; `scripts/lib/common.sh` derives
+  `COMPOSE_PROFILES` from `PROXY_DRIVER`.
+- Docs refreshed (README, installation, production, architecture,
+  troubleshooting, nginx README, backup) and CI `validate.yml` now checks
+  the single file in external and internal modes.
+
 ### Added
 
 - Project bootstrap and documentation scaffolding.

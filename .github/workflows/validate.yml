@@ -2,7 +2,8 @@
 # validate — fast functional checks on every PR and on push to main
 #
 # Two independent jobs, run in parallel:
-#   - compose:    parses both compose chains (base, base+prod)
+#   - compose:    parses the single compose file in every deployment
+#                 mode (external default, and internal via profile)
 #   - shellcheck: lints every shell script in the repo
 #
 # Both are designed to run in well under a minute and need no secrets,
@@ -29,15 +30,34 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Validate base compose
-        run: docker compose -f docker-compose.yml config --quiet
+      # The single compose file must parse in every mode. We supply the
+      # few required (secret) vars inline; everything else has a default.
+      - name: Validate — external-proxy mode (no nginx profile)
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: ci-placeholder
+          PROXY_DRIVER: external
+        run: docker compose config --quiet
 
-      - name: Validate base + prod compose
-        run: |
-          docker compose \
-            -f docker-compose.yml \
-            -f docker-compose.prod.yml \
-            config --quiet
+      - name: Validate — internal-nginx mode (profile active)
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: ci-placeholder
+          PROXY_DRIVER: internal
+          COMPOSE_PROFILES: internal
+        run: docker compose config --quiet
+
+      - name: Validate — external nginx on an existing docker network
+        env:
+          POSTGRES_DB: postgres
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: ci-placeholder
+          PROXY_DRIVER: external
+          EXTERNAL_PROXY_NETWORK_EXTERNAL: "true"
+          EXTERNAL_PROXY_NETWORK_NAME: proxy
+        run: docker compose config --quiet
 
   shellcheck:
     name: shellcheck

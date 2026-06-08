@@ -1,15 +1,28 @@
 # ─────────────────────────────────────────────────────────────────────
-# odoo-docker-nginx-proxy — base standalone stack
+# odoo-docker-nginx-proxy — single, unified, env-driven stack
 #
-# Services in this file:
-#   - db        : PostgreSQL (the only database supported by Odoo)
-#   - pgbouncer : Connection pool in front of PostgreSQL (transaction mode)
+# ONE compose file drives every deployment mode. There is no
+# docker-compose.prod.yml / docker-compose.external.yml — everything is
+# selected from .env. Copy .env.example → .env and pick a mode there.
+#
+# Services:
+#   - db        : PostgreSQL (internal only — never published)
+#   - pgbouncer : Transaction-mode connection pool (internal only)
 #   - odoo      : Odoo application server (routes through pgbouncer)
-#   - nginx     : Reverse proxy / TLS termination / public entry point
+#   - nginx     : Optional reverse proxy / TLS termination
+#                 Enabled only when COMPOSE_PROFILES=internal
+#                 (the "internal nginx" deployment modes).
+#
+# Deployment modes (see .env.example and docs/ → "Deployment modes"):
+#   1. Localhost            PROXY_DRIVER=internal  COMPOSE_PROFILES=internal
+#   2. Local custom domain  PROXY_DRIVER=internal  COMPOSE_PROFILES=internal
+#   3. Production + nginx    PROXY_DRIVER=internal  COMPOSE_PROFILES=internal
+#   4. External nginx proxy  PROXY_DRIVER=external  COMPOSE_PROFILES=(empty)
 #
 # Bring it up with:
 #   cp .env.example .env && $EDITOR .env
-#   docker compose up -d
+#   ./scripts/install.sh && ./scripts/start.sh
+#   # or plain: docker compose up -d
 #
 # Convention: every tunable comes from .env. Do not hard-code values
 # here that an operator should be able to change without editing YAML.
@@ -18,16 +31,17 @@
 name: ${COMPOSE_PROJECT_NAME:-odoo}
 
 # ─── Reusable defaults ───────────────────────────────────────────────
-# Pulled into both services so logging is consistent across the stack.
+# Pulled into every service so logging is consistent across the stack.
+# Rotation size/count is env-driven (prod usually wants bigger files).
 x-logging: &default-logging
   driver: json-file
   options:
-    max-size: "10m"
-    max-file: "5"
+    max-size: "${LOG_MAX_SIZE:-10m}"
+    max-file: "${LOG_MAX_FILE:-5}"
 
 services:
   # ───────────────────────────────────────────────────────────────────
-  # PostgreSQL
+  # PostgreSQL  (INTERNAL ONLY — no published ports, ever)
   # ───────────────────────────────────────────────────────────────────
   # The data directory lives on a named volume so it survives container
   # rebuilds. PGDATA is pinned inside a subdirectory of the volume so
@@ -38,8 +52,21 @@ services:
   db:
     image: postgres:${POSTGRES_VERSION:-16}-alpine
     container_name: ${COMPOSE_PROJECT_NAME:-odoo}-db
-    restart: unless-stopped
+    restart: ${RESTART_POLICY:-unless-stopped}
     stop_grace_period: 1m
+    # ── Hardening (always on; was previously prod-only) ──────────────
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      # Postgres needs to chown the data dir on first init and switch
+      # to the postgres user. CHOWN/SETGID/SETUID/FOWNER cover both.
+      - CHOWN
+      - SETGID
+      - SETUID
+      - FOWNER
+      - DAC_READ_SEARCH
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
@@ -64,10 +91,16 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+    deploy:
+      resources:
+        limits:
+          # Memory ceiling so one runaway query can't starve the host.
+          # A limit larger than the host's RAM is harmless (never hit).
+          memory: ${POSTGRES_MEMORY:-1g}
     logging: *default-logging
 
   # ───────────────────────────────────────────────────────────────────
-  # PgBouncer — connection pool in front of PostgreSQL
+  # PgBouncer — connection pool in front of PostgreSQL (INTERNAL ONLY)
   # ───────────────────────────────────────────────────────────────────
   # Transaction-mode pool. Odoo opens many short-lived connections;
   # PgBouncer fans them onto a small number of warm Postgres backends,
@@ -82,10 +115,20 @@ services:
   pgbouncer:
     image: edoburu/pgbouncer:${PGBOUNCER_VERSION:-v1.25.1-p0}
     container_name: ${COMPOSE_PROJECT_NAME:-odoo}-pgbouncer
-    restart: unless-stopped
+    restart: ${RESTART_POLICY:-unless-stopped}
     depends_on:
       db:
         condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      # The edoburu entrypoint chowns /etc/pgbouncer/userlist.txt at
+      # start; needs CHOWN. Then drops to the pgbouncer user.
+      - CHOWN
+      - SETGID
+      - SETUID
     volumes:
       # Writable bind mount: the edoburu/pgbouncer entrypoint runs
       # `touch` and `chmod` on /etc/pgbouncer/userlist.txt at startup
@@ -113,6 +156,10 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: ${PGBOUNCER_MEMORY:-128m}
     logging: *default-logging
 
   # ───────────────────────────────────────────────────────────────────
@@ -122,21 +169,38 @@ services:
   # ODOO_VERSION as a fallback. See .env.example for the version
   # strategy — switching majors is a database migration, not a tweak.
   #
-  # No `ports:` block: Odoo is reachable only via the private
-  # `odoo-net` bridge. Nginx is the public entry point. For local
-  # debugging without going through nginx, either:
-  #   - docker compose exec odoo curl http://localhost:8069/web/health
-  #   - temporarily add ports: ["127.0.0.1:8069:8069"] in an override
+  # Host ports: Odoo is published ONLY to the host loopback
+  # (ODOO_PUBLISH_IP, default 127.0.0.1). That is never reachable from
+  # off the machine, so it is safe in every mode, and it is exactly what
+  # an external host nginx needs (proxy_pass http://127.0.0.1:8069). In
+  # internal-nginx mode the loopback ports are simply a convenient debug
+  # handle; real traffic still flows nginx → odoo over the private
+  # network. Set ODOO_PUBLISH_IP to a LAN/VPN address only if you
+  # deliberately want to reach Odoo from another host without a proxy.
+  #
+  # Networks: odoo always joins the private `odoo-net`. It ALSO joins
+  # the `proxy` network so an external nginx running in its own Docker
+  # network can reach it by service name (proxy_pass http://odoo:8069).
+  # When EXTERNAL_PROXY_NETWORK_EXTERNAL=false (internal/localhost
+  # modes) that network is just a throwaway bridge — harmless.
   odoo:
     image: ${ODOO_IMAGE:-odoo:${ODOO_VERSION:-18.0}}
     container_name: ${COMPOSE_PROJECT_NAME:-odoo}-app
-    restart: unless-stopped
+    restart: ${RESTART_POLICY:-unless-stopped}
     stop_grace_period: 30s
     depends_on:
       db:
         condition: service_healthy
       pgbouncer:
         condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Odoo doesn't need any extra capabilities — the image runs as the
+    # `odoo` user and never binds privileged ports or touches device
+    # nodes. If you ship custom addons that do, add them here rather
+    # than weakening the base.
     environment:
       # Consumed by the official Odoo image entrypoint to build the
       # database connection. Anything else goes through odoo.conf.
@@ -157,14 +221,30 @@ services:
       # Server config, mounted read-only so a compromised container
       # cannot rewrite it.
       - ./odoo/config:/etc/odoo:ro
-      # Custom addons path. Drop your modules into ./odoo/addons/ and
-      # they appear inside the container at /mnt/extra-addons.
+      # ── Addons ───────────────────────────────────────────────────
+      # In-repo custom addons. Drop your modules into ./odoo/addons/
+      # and they appear at /mnt/extra-addons.
       - ./odoo/addons:/mnt/extra-addons
+      # Up to 5 EXTERNAL addons paths, mounted read-only. Each defaults
+      # to an empty placeholder dir when its env var is unset, so empty
+      # paths never break `up`. Set EXTRA_ADDONS_PATH_N in .env to a
+      # real host directory to activate it. All five mount points are
+      # already on `addons_path` in odoo/config/odoo.conf.
+      - ${EXTRA_ADDONS_PATH_1:-./odoo/.placeholder-addons}:/mnt/extra-addons-1:ro
+      - ${EXTRA_ADDONS_PATH_2:-./odoo/.placeholder-addons}:/mnt/extra-addons-2:ro
+      - ${EXTRA_ADDONS_PATH_3:-./odoo/.placeholder-addons}:/mnt/extra-addons-3:ro
+      - ${EXTRA_ADDONS_PATH_4:-./odoo/.placeholder-addons}:/mnt/extra-addons-4:ro
+      - ${EXTRA_ADDONS_PATH_5:-./odoo/.placeholder-addons}:/mnt/extra-addons-5:ro
+    # Published to the host loopback by default (see note above).
+    ports:
+      - "${ODOO_PUBLISH_IP:-127.0.0.1}:${ODOO_HTTP_PORT:-8069}:8069"
+      - "${ODOO_PUBLISH_IP:-127.0.0.1}:${ODOO_LONGPOLLING_PORT:-8072}:8072"
     expose:
-      - "8069"   # HTTP / XML-RPC      (reached by nginx upstream)
+      - "8069"   # HTTP / XML-RPC       (reached by nginx upstream)
       - "8072"   # Longpolling / gevent (reached by nginx upstream)
     networks:
       - odoo-net
+      - proxy
     healthcheck:
       # /web/health is an unauthenticated, lightweight endpoint that
       # returns 200 once the worker pool is accepting requests.
@@ -173,29 +253,53 @@ services:
       timeout: 10s
       retries: 5
       start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: ${ODOO_MEMORY:-2g}
     logging: *default-logging
 
   # ───────────────────────────────────────────────────────────────────
-  # Nginx — reverse proxy & TLS termination
+  # Nginx — reverse proxy & TLS termination  (OPTIONAL)
   # ───────────────────────────────────────────────────────────────────
-  # The only service in this stack with published host ports. See
-  # nginx/README.md for the architecture and nginx/certs/README.md
-  # for cert provisioning (nginx will fail to start without them).
+  # Gated behind the `internal` Compose profile. It starts ONLY when
+  # COMPOSE_PROFILES includes `internal` (set that to match
+  # PROXY_DRIVER=internal). In external-proxy mode the profile is
+  # inactive, this service never starts, and your own nginx fronts the
+  # stack instead — see docs/ → "Deployment modes → External nginx".
   #
-  # Mounts:
-  #   conf.d/   → /etc/nginx/conf.d/    (vhost)
-  #   templates/→ /etc/nginx/templates/ (reusable snippets)
-  #   certs/    → /etc/nginx/certs/     (TLS material, gitignored)
+  # The scripts under scripts/ export COMPOSE_PROFILES from PROXY_DRIVER
+  # automatically, so `./scripts/start.sh` does the right thing without
+  # you having to keep the two in sync by hand. For a plain
+  # `docker compose up`, COMPOSE_PROFILES from .env governs.
+  #
+  # See nginx/README.md for the architecture and nginx/certs/README.md
+  # for cert provisioning (nginx will fail to start without them).
   nginx:
     image: nginx:${NGINX_VERSION:-1.27}-alpine
     container_name: ${COMPOSE_PROJECT_NAME:-odoo}-nginx
-    restart: unless-stopped
+    profiles:
+      - internal
+    restart: ${RESTART_POLICY:-unless-stopped}
     depends_on:
       odoo:
         condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      # NET_BIND_SERVICE is the one that matters — lets nginx bind to
+      # :80 and :443 after dropping to the nginx user. The others are
+      # the entrypoint's chowns on /var/cache/nginx and /var/run.
+      - CHOWN
+      - SETGID
+      - SETUID
+      - NET_BIND_SERVICE
+      - DAC_OVERRIDE
     ports:
-      - "${NGINX_HTTP_PORT:-80}:80"
-      - "${NGINX_HTTPS_PORT:-443}:443"
+      - "${APP_HTTP_PORT:-80}:80"
+      - "${APP_HTTPS_PORT:-443}:443"
     volumes:
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
       - ./nginx/templates:/etc/nginx/templates:ro
@@ -213,6 +317,10 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: ${NGINX_MEMORY:-256m}
     logging: *default-logging
 
 # ─── Volumes ─────────────────────────────────────────────────────────
@@ -230,9 +338,20 @@ volumes:
     name: ${COMPOSE_PROJECT_NAME:-odoo}-certbot-webroot
 
 # ─── Networks ────────────────────────────────────────────────────────
-# Single private bridge. Nothing on this network is reachable from
-# outside Docker except the ports explicitly published above.
+# odoo-net : private bridge for db / pgbouncer / odoo / nginx. Nothing
+#            on it is reachable from outside Docker except the ports
+#            explicitly published above.
+# proxy    : the network an EXTERNAL nginx uses to reach Odoo by service
+#            name. Toggle it from .env:
+#              - EXTERNAL_PROXY_NETWORK_NAME      its docker network name
+#              - EXTERNAL_PROXY_NETWORK_EXTERNAL  true  → join a network
+#                  created by another stack (must already exist)
+#                                                 false → compose creates
+#                  a throwaway bridge (internal/localhost modes)
 networks:
   odoo-net:
     name: ${COMPOSE_PROJECT_NAME:-odoo}-net
     driver: bridge
+  proxy:
+    name: ${EXTERNAL_PROXY_NETWORK_NAME:-proxy}
+    external: ${EXTERNAL_PROXY_NETWORK_EXTERNAL:-false}

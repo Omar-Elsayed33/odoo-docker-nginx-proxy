@@ -92,11 +92,53 @@ load_env_var() {
     printf '%s' "$val"
 }
 
+# Soft variant of load_env_var: never fatal. Prints $2 (default) when
+# the variable is missing, empty, or there's no .env yet. Use this for
+# mode detection where "unset" has a sensible fallback.
+read_env_var() {
+    local var="$1" default="${2:-}"
+    [[ -f "$ENV_FILE" ]] || { printf '%s' "$default"; return 0; }
+    local val
+    val="$(grep -E "^${var}=" "$ENV_FILE" | head -n1 | cut -d= -f2- || true)"
+    val="${val%$'\r'}"
+    val="${val%\"}"; val="${val#\"}"
+    val="${val%\'}"; val="${val#\'}"
+    if [[ -n "$val" ]]; then printf '%s' "$val"; else printf '%s' "$default"; fi
+}
+
+# ─── Deployment mode ─────────────────────────────────────────────────
+# PROXY_DRIVER is the single source of truth for "is the bundled nginx
+# part of this stack?". Default to internal so an un-edited .env behaves
+# like the classic single-nginx setup.
+proxy_driver()      { read_env_var PROXY_DRIVER internal; }
+proxy_is_internal() { [[ "$(proxy_driver)" == "internal" ]]; }
+proxy_is_external() { [[ "$(proxy_driver)" == "external" ]]; }
+
+# Services this mode expects to be healthy, in start order. Nginx only
+# belongs to internal-proxy modes.
+stack_services() {
+    if proxy_is_internal; then
+        printf 'db pgbouncer odoo nginx'
+    else
+        printf 'db pgbouncer odoo'
+    fi
+}
+
 # ─── Compose wrapper ─────────────────────────────────────────────────
 # Always run docker compose from the repo root so relative paths in
 # docker-compose.yml resolve correctly regardless of caller CWD.
+#
+# COMPOSE_PROFILES is derived from PROXY_DRIVER so every script-driven
+# compose call enables the bundled nginx in internal mode and excludes
+# it in external mode — without the operator having to keep
+# COMPOSE_PROFILES in sync by hand. An explicit COMPOSE_PROFILES in the
+# caller's environment still wins (we only set a default).
 compose() {
-    ( cd "$REPO_ROOT" && docker compose "$@" )
+    local profiles="${COMPOSE_PROFILES:-}"
+    if [[ -z "$profiles" ]] && proxy_is_internal; then
+        profiles="internal"
+    fi
+    ( cd "$REPO_ROOT" && COMPOSE_PROFILES="$profiles" docker compose "$@" )
 }
 
 # is_running odoo  →  exit 0 if container is up, 1 otherwise

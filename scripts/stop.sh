@@ -46,10 +46,13 @@ if (( WIPE_VOLUMES == 1 )); then
     log_warn "filesystem volumes survive only if you skip this flag"
     confirm "Really destroy the stack and wipe volumes?" "${PASS_FORCE[@]}"
     log_step "Bringing stack down + wiping volumes"
-    compose down -v
+    # --remove-orphans so a service that's no longer in the active
+    # profile (e.g. nginx after switching to external mode) is still
+    # cleaned up rather than left dangling.
+    compose down -v --remove-orphans
     log_success "stack down, volumes wiped"
 else
     log_step "Bringing stack down (keeping volumes)"
-    compose down
+    compose down --remove-orphans
     log_success "stack down — data preserved in named volumes"
 fi

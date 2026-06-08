@@ -20,7 +20,26 @@
       "Bash(git commit --no-verify -m ' *)",
       "Bash(git push *)",
       "Bash(docker run --rm -v __TRACKED_VAR__:/mnt:ro -w /mnt odoo:18.0 python3 -c ' *)",
-      "Bash(docker run *)"
+      "Bash(docker run *)",
+      "Bash(shellcheck --version)",
+      "Bash(git checkout *)",
+      "Bash(:)",
+      "Bash(rm -f docker-compose.prod.yml .env.prod.example)",
+      "Bash(ls docker-compose*.yml .env*.example)",
+      "Bash(git check-ignore *)",
+      "Bash(echo \"exit: $? \\(1 = NOT ignored, good\\)\")",
+      "Bash(rm -f /tmp/test.env /tmp/ext.env /tmp/extd.env)",
+      "Bash(ls -la .env)",
+      "Bash(ls -la pgbouncer/userlist.txt)",
+      "Bash(ls nginx/certs/*.pem)",
+      "Bash(docker volume *)",
+      "Bash(docker network *)",
+      "Read(//d/Dgtera/rabeh-12/14.0/**)",
+      "Bash(COMPOSE_PROFILES= docker compose config --quiet)",
+      "Read(//c/Windows/System32/drivers/etc/**)",
+      "Bash(docker exec *)",
+      "Bash(curl -s -o /dev/null -w \"HTTP %{http_code}  \\(final: %{url_effective}\\)\\\\n\" -H \"Host: dgteraerp.test\" http://127.0.0.1/web/login)",
+      "Bash(curl -s -o /dev/null -w \"HTTP %{http_code}\\\\n\" http://dgteraerp.test/web/login)"
     ]
   }
 }

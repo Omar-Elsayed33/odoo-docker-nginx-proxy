@@ -142,13 +142,14 @@ What happens, in order:
 1. Archive's manifest sha256 is verified against the actual dump bytes.
    Mismatch aborts here, before anything destructive.
 2. You're shown the archive contents and prompted for confirmation.
-3. `odoo` and `nginx` are stopped so they release connections.
+3. `odoo` is stopped so it releases connections (and `nginx` too, in
+   internal-proxy mode — in external mode there's no bundled nginx).
 4. Active sessions on the target DB are terminated via
    `pg_terminate_backend`.
 5. The target DB is `DROP`ped and `CREATE`d fresh.
 6. `pg_restore -j 4` parallel-restores the dump.
 7. Filestore is wiped and re-extracted from the archive.
-8. `odoo` and `nginx` are started; the script waits for
+8. The same services are started again; the script waits for
    `/web/health` to return 200.
 
 ### Restore into a different database name

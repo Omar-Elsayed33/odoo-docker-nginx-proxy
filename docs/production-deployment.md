@@ -58,8 +58,9 @@ and [SECURITY.md](../SECURITY.md).
 | Docker Engine | 24.x or newer | 26.x |
 | Docker Compose | v2.20+ | latest stable |
 
-`deploy.resources.limits` in `docker-compose.prod.yml` requires
-Compose v2.20+ for standalone (non-swarm) deployments.
+The `deploy.resources.limits.memory` caps in `docker-compose.yml`
+require Compose v2.20+ for standalone (non-swarm) deployments. They are
+always on (no separate prod file); tune them via `*_MEMORY` in `.env`.
 
 ### Why these numbers
 
@@ -93,10 +94,11 @@ Walk through this **on the production server**, not on your laptop.
 
 - [ ] Repo cloned to a non-home location (`/opt/odoo` or `/srv/odoo`).
 - [ ] Owner is the deploying user, not root (`chown -R deploy:deploy /opt/odoo`).
-- [ ] `.env.prod.example` copied to `.env`; every `REPLACE_WITH_OPENSSL_RAND` replaced with a real value.
-- [ ] `DOMAIN`, `ACME_EMAIL` set to real values.
-- [ ] `WORKERS` set to `(2 × CPU_cores) + 1`.
-- [ ] `nginx/conf.d/odoo.conf` — `server_name` changed from `_` to `${DOMAIN}`.
+- [ ] `.env.example` copied to `.env`; every `change-me…` secret replaced with a real value.
+- [ ] Mode chosen: `PROXY_DRIVER` + `COMPOSE_PROFILES` set per [deployment-modes.md](deployment-modes.md) (internal nginx vs your own).
+- [ ] `APP_DOMAIN`, `ACME_EMAIL` set to real values; `PROXY_SCHEME=https`.
+- [ ] `RESTART_POLICY=always`; `*_MEMORY` limits sized for the box; `LOG_MAX_SIZE=20m`.
+- [ ] `WORKERS` set to `(2 × CPU_cores) + 1` (and the matching `workers` in `odoo/config/odoo.conf`).
 - [ ] `odoo/config/odoo.conf` — `list_db = False` (block the database manager UI).
 
 ### TLS
@@ -107,11 +109,13 @@ Walk through this **on the production server**, not on your laptop.
 ### Verify before turning it on
 
 ```bash
-# Compose parses cleanly with both files
+# Compose parses cleanly (single file, your mode's .env)
 docker compose config --quiet
 
-# Show what nginx will serve (catches missing certs, bad DOMAIN)
-docker compose run --rm --no-deps nginx nginx -t
+# Internal-nginx mode only — show what nginx will serve
+# (catches missing certs, bad config). COMPOSE_PROFILES=internal is
+# read from .env; pass it inline if you haven't set it there yet.
+COMPOSE_PROFILES=internal docker compose run --rm --no-deps nginx nginx -t
 ```
 
 ---
@@ -132,9 +136,11 @@ cd /opt/odoo
 curl -fsSI https://${DOMAIN}/    # expect HTTP/2 200 (after first DB created)
 ```
 
-With `COMPOSE_FILE` set in `.env`, every `scripts/` wrapper transparently
-uses both the base and prod compose files — no separate `start-prod.sh`,
-no remembering long `docker compose -f ... -f ... up -d` chains.
+There's a single compose file and a single `.env`, so there are no
+`-f ... -f ...` chains and no separate `start-prod.sh`. The `scripts/`
+wrappers read `PROXY_DRIVER` and adapt: in external-proxy mode they
+neither start nor wait on the bundled nginx. Production hardening
+(caps, `no-new-privileges`, memory limits) is always on.
 
 ---
 
@@ -143,11 +149,12 @@ no remembering long `docker compose -f ... -f ... up -d` chains.
 | Concern | Dev (local) | Production |
 |---|---|---|
 | Env file | `.env` (gitignored) | `.env` on the server (gitignored, never leaves the box) |
-| Template | `.env.example` | `.env.prod.example` |
-| Compose chain | `docker-compose.yml` (+ optional `docker-compose.override.yml`) | `docker-compose.yml` + `docker-compose.prod.yml` |
-| TLS | self-signed (install.sh) | Let's Encrypt or commercial CA |
-| Resource caps | unlimited | enforced via `docker-compose.prod.yml` |
-| Restart policy | `unless-stopped` | `always` |
+| Template | `.env.example` (same file, every mode) | `.env.example` (same file, every mode) |
+| Compose | `docker-compose.yml` (+ optional `docker-compose.override.yml`) | `docker-compose.yml` (same file) |
+| Mode | usually `internal` localhost | `internal` nginx **or** `external` (your proxy) |
+| TLS | self-signed (install.sh) | Let's Encrypt / commercial CA (internal) or your proxy (external) |
+| Memory caps | `*_MEMORY` defaults | `*_MEMORY` raised in `.env` |
+| Restart policy | `unless-stopped` | `always` (`RESTART_POLICY`) |
 | `list_db` | `True` (so you can create test DBs) | `False` |
 | Worker count | low (1–3) | `(2 × CPU) + 1` |
 | Backups | manual | cron-driven, off-host |
@@ -195,6 +202,15 @@ Renewal: schedule weekly:
 Drop your `fullchain.pem` + `privkey.pem` into `nginx/certs/`, reload
 nginx. See [`nginx/certs/README.md`](../nginx/certs/README.md) for the
 verification commands and the safe rotation procedure.
+
+### Option C — External proxy owns TLS
+
+If the server already runs nginx (or another reverse proxy), set
+`PROXY_DRIVER=external` and let that proxy terminate TLS. The bundled
+nginx and the certs under `nginx/certs/` are unused — `install.sh` skips
+cert generation. Full wiring (host vs in-Docker, sample server block,
+websocket forwarding to port 8072) is in
+[deployment-modes.md → External nginx](deployment-modes.md#4-production-with-external-nginx-proxy).
 
 ### TLS hygiene
 
@@ -280,17 +296,19 @@ Wiring these into the stack is on ROADMAP v0.5 as `docs/observability/`.
 
 ### Log shipping
 
-Production logs live in Docker's `json-file` driver (rotated 20 MB × 5
-in `docker-compose.prod.yml` — ~100 MB per container before oldest is
+Production logs live in Docker's `json-file` driver. Rotation is
+env-driven via `LOG_MAX_SIZE` / `LOG_MAX_FILE` in `.env` (set
+`LOG_MAX_SIZE=20m` for ~100 MB per container before the oldest file is
 discarded). For anything more than single-server debugging, ship them:
 
 - **Loki + Promtail** if you already run Grafana.
 - **Vector → S3** for cheap cold storage with structured search.
 - **Self-hosted ELK / OpenSearch** for full-text Odoo log archaeology.
 
-The `labels: "service=odoo,env=production"` field in the prod compose
-file becomes a JSON tag on every line — your aggregator will pick it
-up automatically.
+To tag lines for your aggregator, add a `labels:` option under a
+service's `logging:` block in `docker-compose.yml` (e.g.
+`labels: "service=odoo,env=production"`); the value becomes a JSON
+field on every line.
 
 ---
 
@@ -300,9 +318,11 @@ Take the cheap moves first.
 
 ### Vertical (easy)
 
-1. More CPU cores → raise `WORKERS` in `.env` and `ODOO_CPUS` cap.
-2. More RAM → raise `ODOO_MEMORY` and per-worker `limit_memory_*`
-   in `odoo/config/odoo.conf`.
+1. More CPU cores → raise `WORKERS` in `.env` and the matching
+   `workers` in `odoo/config/odoo.conf`. (CPU is not capped in the
+   compose file by default — pin it at the host/orchestrator level.)
+2. More RAM → raise `ODOO_MEMORY` in `.env` and per-worker
+   `limit_memory_*` in `odoo/config/odoo.conf`.
 3. Faster disk → migrate Postgres volume to NVMe, set
    `synchronous_commit = off` (if you can tolerate the tiny window of
    committed-but-unflushed data on crash).
@@ -359,13 +379,14 @@ Sequence to consider, in order:
 The bar for "good enough" depends on what's in the database. Crank it
 up for anything regulated.
 
-### Container hardening (what `docker-compose.prod.yml` already does)
+### Container hardening (built into `docker-compose.yml`, always on)
 
 - `cap_drop: [ALL]` + minimal `cap_add` per service.
 - `security_opt: [no-new-privileges]`.
-- Resource limits prevent fork bombs / memory exhaustion from one
-  bad worker.
-- Restart policy `always`.
+- Per-container memory limits (`*_MEMORY`) cap memory exhaustion from
+  one bad worker.
+- Restart policy `always` (set `RESTART_POLICY=always`).
+- Postgres and PgBouncer are never published — internal network only.
 
 ### What you should add (ROADMAP v0.4)
 

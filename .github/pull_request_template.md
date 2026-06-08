@@ -44,8 +44,8 @@ prevents reviewers from asking about it.
 
 <!-- Tick the boxes you actually ran. CI will verify the first two. -->
 
-- [ ] `docker compose -f docker-compose.yml config --quiet` passes
-- [ ] `docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet` passes
+- [ ] `docker compose config --quiet` passes (external-proxy default)
+- [ ] `COMPOSE_PROFILES=internal docker compose config --quiet` passes (bundled nginx)
 - [ ] `./scripts/install.sh && ./scripts/start.sh` brings the stack up clean from a fresh `.env.example`
 - [ ] Any new or modified shell scripts pass `shellcheck`
 - [ ] `CHANGELOG.md` has an entry under `[Unreleased]`

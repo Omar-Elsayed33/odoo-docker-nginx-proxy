@@ -85,9 +85,12 @@ sudo lsof -nP -i :443 -sTCP:LISTEN            # macOS
 Get-NetTCPConnection -LocalPort 443 -State Listen  # Windows PowerShell
 ```
 
-Fix: either stop the conflicting service, or change the host-side port
-in `.env` (`NGINX_HTTP_PORT=8080`, `NGINX_HTTPS_PORT=8443`) and restart
-the stack. Then open `https://localhost:8443/`.
+Fix: either stop the conflicting service, or change the bundled nginx's
+host-side ports in `.env` (`APP_HTTP_PORT=8080`, `APP_HTTPS_PORT=8443`)
+and restart the stack. Then open `https://localhost:8443/`. If the
+conflict *is* your own nginx and you want to keep it, switch to external
+mode (`PROXY_DRIVER=external`) — see
+[deployment-modes.md](deployment-modes.md).
 
 ---
 
@@ -388,6 +391,50 @@ docker compose up -d --force-recreate <service>
 For variables that Postgres reads only on first init
 (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`), see the
 [Postgres rejects auth](#postgres-rejects-auth-as-postgres_user) section.
+
+### Bundled nginx didn't start (internal mode)
+
+The nginx service is gated behind the `internal` Compose profile. If
+`docker compose ps` shows no `odoo-nginx` even though `PROXY_DRIVER=internal`,
+`COMPOSE_PROFILES` isn't enabling it. Diagnose:
+
+```bash
+grep -E '^(PROXY_DRIVER|COMPOSE_PROFILES)=' .env
+```
+
+Fix: set `COMPOSE_PROFILES=internal` in `.env` (the `./scripts/*`
+wrappers do this for you from `PROXY_DRIVER`; a bare `docker compose up`
+relies on `.env`).
+
+### External nginx returns 502 / can't reach Odoo (external mode)
+
+`PROXY_DRIVER=external` and the bundled nginx is correctly off, but your
+own nginx can't reach Odoo. Two wiring cases:
+
+- **Host nginx** → it must proxy to `127.0.0.1:8069` (and `:8072` for
+  websocket). Confirm Odoo is published there:
+
+  ```bash
+  docker compose ps odoo          # note the 127.0.0.1:8069->8069 mapping
+  curl -fsS http://127.0.0.1:8069/web/health
+  ```
+
+  If the mapping is missing, check `ODOO_PUBLISH_IP` / `ODOO_HTTP_PORT`
+  in `.env`.
+
+- **Docker nginx** → it must share a network with Odoo and proxy to
+  `odoo:8069` / `odoo:8072`. Confirm:
+
+  ```bash
+  grep -E '^EXTERNAL_PROXY_NETWORK_' .env   # NAME set, EXTERNAL=true
+  docker network inspect <name> | grep -A2 odoo-app
+  ```
+
+  The network must already exist (`docker network create <name>`), and
+  both stacks must reference the same name. Websocket "Disconnected"
+  banners mean the `/websocket` and `/longpolling/` locations aren't
+  forwarding to port 8072 — see the sample config in
+  [deployment-modes.md](deployment-modes.md#sample-external-nginx-config).
 
 ### `load_env_var` returns a value with weird trailing characters
 

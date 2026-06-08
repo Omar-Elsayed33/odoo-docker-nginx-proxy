@@ -10,7 +10,9 @@
 #   1. Verify prerequisites (docker, compose, openssl, bash).
 #   2. Copy .env.example → .env if missing; refuse to overwrite.
 #   3. Auto-fill placeholder passwords in .env with `openssl rand`.
-#   4. Generate self-signed TLS certs if nginx/certs/ is empty.
+#   4. Generate self-signed TLS certs if nginx/certs/ is empty
+#      (internal-proxy modes only — skipped when PROXY_DRIVER=external).
+#   4b. Validate any non-empty EXTRA_ADDONS_PATH_1..5 exist on the host.
 #   5. Generate pgbouncer/userlist.txt from .env.
 #   6. Validate `docker compose config`.
 #
@@ -69,24 +71,52 @@ fill_placeholder POSTGRES_PASSWORD '^change-me'
 fill_placeholder ODOO_ADMIN_PASSWD '^change-me'
 
 # ─── 4. TLS certs ────────────────────────────────────────────────────
-log_step "Provisioning TLS certificates"
-CERT="$REPO_ROOT/nginx/certs/fullchain.pem"
-KEY="$REPO_ROOT/nginx/certs/privkey.pem"
-if [[ -f "$CERT" && -f "$KEY" ]]; then
-    log_info "certificates already present in nginx/certs/ — leaving them alone"
+# Only the BUNDLED nginx (internal proxy modes) terminates TLS and
+# needs certs here. In external-proxy mode your own nginx owns the
+# certificate, so we skip this step entirely.
+if proxy_is_internal; then
+    log_step "Provisioning TLS certificates (PROXY_DRIVER=internal)"
+    CERT="$REPO_ROOT/nginx/certs/fullchain.pem"
+    KEY="$REPO_ROOT/nginx/certs/privkey.pem"
+    if [[ -f "$CERT" && -f "$KEY" ]]; then
+        log_info "certificates already present in nginx/certs/ — leaving them alone"
+    else
+        # Add APP_DOMAIN to the cert SAN when set (local domain / prod),
+        # so the self-signed cert matches the hostname you browse to.
+        APP_DOMAIN="$(read_env_var APP_DOMAIN '')"
+        SAN="DNS:localhost,DNS:odoo.local,IP:127.0.0.1"
+        [[ -n "$APP_DOMAIN" ]] && SAN="DNS:${APP_DOMAIN},${SAN}"
+        log_info "generating self-signed cert (valid 365 days) for SAN: $SAN"
+        openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+            -keyout "$KEY" \
+            -out    "$CERT" \
+            -subj   "/CN=${APP_DOMAIN:-localhost}" \
+            -addext "subjectAltName=${SAN}" \
+            >/dev/null 2>&1
+        chmod 600 "$KEY"
+        log_success "self-signed cert written to nginx/certs/"
+        log_warn   "browsers will warn about trust — that's expected for self-signed"
+        log_warn   "replace with a real cert before exposing to the internet"
+    fi
 else
-    log_info "generating self-signed cert for localhost (valid 365 days)"
-    openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-        -keyout "$KEY" \
-        -out    "$CERT" \
-        -subj   "/CN=localhost" \
-        -addext "subjectAltName=DNS:localhost,DNS:odoo.local,IP:127.0.0.1" \
-        >/dev/null 2>&1
-    chmod 600 "$KEY"
-    log_success "self-signed cert written to nginx/certs/"
-    log_warn   "browsers will warn about trust — that's expected for self-signed"
-    log_warn   "replace with a real cert before exposing to the internet"
+    log_step "Skipping TLS certs (PROXY_DRIVER=external)"
+    log_info "your external nginx owns the certificate — see docs → Deployment modes"
 fi
+
+# ─── 4b. Validate external addons paths ──────────────────────────────
+log_step "Checking external addons paths (EXTRA_ADDONS_PATH_1..5)"
+ADDONS_OK=1
+for n in 1 2 3 4 5; do
+    p="$(read_env_var "EXTRA_ADDONS_PATH_${n}" '')"
+    [[ -z "$p" ]] && continue
+    if [[ -d "$p" ]]; then
+        log_info "EXTRA_ADDONS_PATH_${n} → $p (exists)"
+    else
+        log_warn "EXTRA_ADDONS_PATH_${n} → $p does NOT exist — Docker would create it as an empty dir on 'up'"
+        ADDONS_OK=0
+    fi
+done
+(( ADDONS_OK == 1 )) || log_warn "fix the path(s) above or clear the variable in .env before starting"
 
 # ─── 5. PgBouncer userlist ───────────────────────────────────────────
 log_step "Generating pgbouncer/userlist.txt"
@@ -116,7 +146,15 @@ printf '\n'
 log_success "install complete"
 printf '\n'
 printf '  %sNext steps:%s\n'        "$C_BOLD" "$C_RESET"
-printf '    1. Review %s.env%s — the auto-generated passwords are 40 chars.\n' "$C_BOLD" "$C_RESET"
+printf '    1. Review %s.env%s — confirm PROXY_DRIVER / COMPOSE_PROFILES match your mode.\n' "$C_BOLD" "$C_RESET"
 printf '    2. %s./scripts/start.sh%s\n' "$C_BOLD" "$C_RESET"
-printf '    3. Open %shttps://localhost/%s in a browser (accept the self-signed warning).\n' "$C_BOLD" "$C_RESET"
+if proxy_is_internal; then
+    printf '    3. Open %shttps://%s/%s in a browser (accept the self-signed warning).\n' \
+        "$C_BOLD" "$(read_env_var APP_DOMAIN "$(read_env_var APP_HOST localhost)")" "$C_RESET"
+else
+    printf '    3. Point your external nginx at %s127.0.0.1:%s%s (HTTP) and %s127.0.0.1:%s%s (websocket).\n' \
+        "$C_BOLD" "$(read_env_var ODOO_HTTP_PORT 8069)" "$C_RESET" \
+        "$C_BOLD" "$(read_env_var ODOO_LONGPOLLING_PORT 8072)" "$C_RESET"
+    printf '       See docs → "Deployment modes → External nginx" for a sample server block.\n'
+fi
 printf '\n'

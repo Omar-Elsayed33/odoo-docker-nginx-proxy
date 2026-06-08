@@ -11,7 +11,7 @@
 #
 # Usage:
 #     ./pgbouncer/generate-userlist.sh                     # uses ./.env
-#     ./pgbouncer/generate-userlist.sh path/to/.env.prod   # custom env
+#     ./pgbouncer/generate-userlist.sh path/to/.env.other  # custom env
 # ─────────────────────────────────────────────────────────────────────
 set -euo pipefail
 

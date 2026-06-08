@@ -150,14 +150,21 @@ One private bridge network. One public surface area.
                                     └─────────────────────────┘
 ```
 
-- **`nginx` is the only service that publishes host ports.** `odoo`,
-  `pgbouncer`, and `db` are reachable only inside the bridge network.
-- **`db` has `expose: 5432`, not `ports:`.** It's reachable to other
-  services on the bridge but not from the host. Same for `pgbouncer:6432`
-  and `odoo:8069/8072`.
-- **The bridge isolates inter-service traffic from anything else** on
-  the Docker daemon. A container on a different Compose project can't
-  reach into this network unless you `external: true` it.
+- **`pgbouncer` and `db` are never published.** They `expose` their
+  ports (6432 / 5432) to the bridge but not to the host — in every mode.
+- **`odoo` is published to the host loopback only** (`ODOO_PUBLISH_IP`,
+  default `127.0.0.1`) on 8069/8072. Loopback is not reachable off-box,
+  so it's safe everywhere, and it's exactly what a host-level external
+  nginx proxies to. The bundled nginx still reaches odoo over the
+  private bridge, not via these ports.
+- **`nginx` (when enabled) publishes the real entry ports** —
+  `APP_HTTP_PORT`/`APP_HTTPS_PORT`. It's the only service bound to a
+  public interface, and only in internal-proxy modes.
+- **A second `proxy` network** lets an external nginx running in its own
+  Docker network reach `odoo` by service name. It's controlled by
+  `EXTERNAL_PROXY_NETWORK_NAME` / `EXTERNAL_PROXY_NETWORK_EXTERNAL`. When
+  `external=false` (internal/localhost modes) it's a harmless throwaway
+  bridge; only `odoo` joins it, never `db`/`pgbouncer`.
 
 ---
 
@@ -172,12 +179,23 @@ Every tunable (versions, passwords, resource limits, domain, ports)
 lives here. Docker Compose interpolates `${VAR}` references in
 `docker-compose.yml` at parse time.
 
-### Layer 2 — `docker-compose.yml` and `docker-compose.prod.yml`
+### Layer 2 — `docker-compose.yml` (single file, every mode)
 
 Service shape: images, volumes, networks, healthchecks, depends-on.
-The prod file is an *override* — applied on top of the base via
-`COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml` in `.env`.
-Run plain `docker compose` and both files apply automatically.
+There is **one** compose file — no `docker-compose.prod.yml` /
+`docker-compose.external.yml` overrides. Everything that used to differ
+between environments is now env-driven:
+
+- **Hardening is always on** — `cap_drop: [ALL]`, `no-new-privileges`,
+  and per-container memory limits live in the base file.
+- **The bundled nginx is gated by a Compose profile** (`internal`). It
+  starts only when `COMPOSE_PROFILES=internal` — i.e. the internal-proxy
+  modes. In external-proxy mode it never starts.
+- **Tunables come from `.env`** — `RESTART_POLICY`, `*_MEMORY`,
+  `LOG_MAX_SIZE`, ports, domain, scheme, addons paths, proxy networks.
+
+See [deployment-modes.md](deployment-modes.md) for how the two switch
+variables (`PROXY_DRIVER`, `COMPOSE_PROFILES`) select a mode.
 
 ### Layer 3 — service-specific config files
 
@@ -209,7 +227,9 @@ What runs when, from `git clone` to a steady-state running stack.
 1. Verify docker, openssl, bash on PATH
 2. .env missing?      → copy from .env.example
 3. Placeholder passwords? → fill with `openssl rand -base64 32`
-4. nginx/certs/ empty?    → generate self-signed cert (365 days, localhost)
+4. PROXY_DRIVER=internal & nginx/certs/ empty? → self-signed cert
+   (365 days, localhost + APP_DOMAIN). Skipped when external.
+4b. Validate EXTRA_ADDONS_PATH_1..5 exist (warn if not)
 5. pgbouncer/userlist.txt missing/empty? → generate from .env
 6. Validate `docker compose config`
 ```
@@ -230,10 +250,12 @@ Idempotent. Re-running never overwrites a hand-customised file.
                   ├─ entrypoint injects HOST/PORT/USER/PASSWORD as --db_*
                   ├─ starts N workers + 1 longpolling worker
                   └─ becomes healthy when /web/health returns 200
-4. nginx       starts (depends_on odoo, condition: service_healthy)
+4. nginx       starts ONLY in internal-proxy modes (profile `internal`)
+                  ├─ depends_on odoo, condition: service_healthy
                   ├─ reads nginx/conf.d/*.conf + included snippets
-                  ├─ binds 80/443 on the host
+                  ├─ binds APP_HTTP_PORT/APP_HTTPS_PORT on the host
                   └─ becomes healthy when /nginx-health returns 200
+   (external-proxy mode stops at step 3 — your own nginx fronts odoo)
 ```
 
 ### Runtime

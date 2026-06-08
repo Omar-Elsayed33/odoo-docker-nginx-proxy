@@ -84,8 +84,14 @@ EOF
 confirm "Drop and recreate database '$TARGET_DB' from this archive?" "${PASS_FORCE[@]}"
 
 # ─── 2. Stop odoo so we can drop the DB ─────────────────────────────
-log_step "Stopping odoo to release connections"
-compose stop odoo nginx >/dev/null
+# In internal-proxy mode we also stop nginx (it holds no DB connection
+# but we restart it alongside odoo for a clean cycle). In external mode
+# there is no nginx service in this stack, so only odoo is touched.
+FRONT_SERVICES=(odoo)
+proxy_is_internal && FRONT_SERVICES+=(nginx)
+
+log_step "Stopping ${FRONT_SERVICES[*]} to release connections"
+compose stop "${FRONT_SERVICES[@]}" >/dev/null
 
 # ─── 3. Drop + recreate ─────────────────────────────────────────────
 log_step "Dropping and recreating database '$TARGET_DB'"
@@ -129,8 +135,8 @@ else
 fi
 
 # ─── 6. Bring odoo back up ──────────────────────────────────────────
-log_step "Starting odoo and nginx"
-compose up -d odoo nginx >/dev/null
+log_step "Starting ${FRONT_SERVICES[*]}"
+compose up -d "${FRONT_SERVICES[@]}" >/dev/null
 log_info "waiting for odoo to become healthy..."
 wait_healthy odoo 180
 

@@ -39,9 +39,11 @@ This repository ships all of that as a small, opinionated, **standalone** Compos
 | **Connection pooling** | PgBouncer in transaction mode; SCRAM-SHA-256 end-to-end; wildcard DB route; documented sizing rule-of-thumb; bypass switch for session-mode workloads |
 | **Persistence** | Named volumes for Postgres cluster and Odoo filestore; first-boot init script directory; configurable per-environment volume names |
 | **Backups** | `pg_dump -Fc` + filestore tar + sha256-stamped manifest in a single atomic archive; retention policy; checksum verification on restore |
-| **Operational scripts** | `install / start / stop / backup / restore / update / logs`, all sharing one logging library and respecting `NO_COLOR` |
-| **Production overrides** | Separate `docker-compose.prod.yml` with `cap_drop`, `no-new-privileges`, resource limits, tighter healthchecks — auto-loaded via `COMPOSE_FILE` in `.env` |
-| **Documentation** | One doc per concern (architecture, install, backup, pgbouncer, production, troubleshooting) — each readable in under 15 minutes |
+| **Operational scripts** | `install / start / stop / backup / restore / update / logs`, all sharing one logging library, mode-aware, and respecting `NO_COLOR` |
+| **One file, four modes** | A **single** `docker-compose.yml` + **single** `.env` drive localhost, local-domain, production-with-internal-nginx, and external-nginx-proxy deployments — selected by `PROXY_DRIVER` / `COMPOSE_PROFILES`. No override files. |
+| **Built-in hardening** | `cap_drop: [ALL]`, `no-new-privileges`, per-container memory limits — always on, not a separate prod file |
+| **External addons** | Mount up to five external host addons paths from `.env` (`EXTRA_ADDONS_PATH_1..5`) alongside the in-repo `./odoo/addons` |
+| **Documentation** | One doc per concern (architecture, install, deployment modes, backup, pgbouncer, production, troubleshooting) — each readable in under 15 minutes |
 
 ---
 
@@ -97,7 +99,13 @@ cd odoo-docker-nginx-proxy
 
 Open **<https://localhost/>** in a browser, accept the self-signed cert warning, and create your first database via Odoo's database manager.
 
-For production targets (Linux VPS, real domain, real CA), follow **[docs/installation.md](docs/installation.md)** end-to-end.
+That's the default **localhost** mode. To use a local domain, run behind
+the bundled nginx in production, or sit behind your own external nginx —
+all from the same `docker-compose.yml` — see
+**[docs/deployment-modes.md](docs/deployment-modes.md)**. For a full
+production walk-through (Linux VPS, real domain, real CA), follow
+**[docs/installation.md](docs/installation.md)** and
+**[docs/production-deployment.md](docs/production-deployment.md)**.
 
 ---
 
@@ -105,14 +113,13 @@ For production targets (Linux VPS, real domain, real CA), follow **[docs/install
 
 ```
 .
-├── docker-compose.yml          # Base service definitions
-├── docker-compose.prod.yml     # Production overrides (caps, limits, restart)
-├── .env.example                # Local-dev env template
-├── .env.prod.example           # Production env template
+├── docker-compose.yml          # The ONE compose file — every mode, env-driven
+├── .env.example                # The ONE env template (all modes, 10 sections)
 │
 ├── odoo/
-│   ├── config/odoo.conf        # Server config (workers, limits, longpolling)
-│   └── addons/                 # Mounted at /mnt/extra-addons in the container
+│   ├── config/odoo.conf        # Server config (workers, limits, addons_path)
+│   ├── addons/                 # Mounted at /mnt/extra-addons in the container
+│   └── .placeholder-addons/    # Empty mount target for unused EXTRA_ADDONS_PATH_N
 │
 ├── postgres/init/              # First-boot SQL/sh scripts (idempotent)
 │
@@ -130,6 +137,7 @@ For production targets (Linux VPS, real domain, real CA), follow **[docs/install
 ├── docs/
 │   ├── architecture.md         # Design decisions, request flow, data flow
 │   ├── installation.md         # Step-by-step install (dev + VPS)
+│   ├── deployment-modes.md     # localhost / local-domain / internal / external nginx
 │   ├── backup-and-restore.md   # backup.sh + restore.sh + drill cadence
 │   ├── pgbouncer.md            # Why PgBouncer + tuning + LISTEN/NOTIFY
 │   ├── production-deployment.md# Server prep, SSL, monitoring, scaling, runbook
@@ -157,7 +165,11 @@ Every routine action has a wrapper under `scripts/`. They share one logging libr
 | `update.sh` | Safety-backups every DB, pulls images, recreates changed services, waits healthy, prints the version diff. |
 | `logs.sh` | `compose logs` wrapper with sensible defaults; `--errors` filters to ERROR/FATAL/WARN/Traceback. |
 
-Production usage is identical — once `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml` is set in `.env` on the server, every script transparently applies the production overrides.
+The same scripts serve every mode. They read `PROXY_DRIVER` from `.env`
+and adapt automatically — in external-proxy mode they don't expect (or
+wait on) the bundled nginx, and `install.sh` skips TLS cert generation.
+Production hardening (caps, `no-new-privileges`, memory limits) is built
+into the single compose file, so there's no second file to remember.
 
 ---
 
@@ -166,6 +178,7 @@ Production usage is identical — once `COMPOSE_FILE=docker-compose.yml:docker-c
 ### Getting started
 
 - **[docs/installation.md](docs/installation.md)** — step-by-step install for laptop and VPS
+- **[docs/deployment-modes.md](docs/deployment-modes.md)** — localhost, local domain, internal nginx, external nginx — from one `.env`
 - **[docs/architecture.md](docs/architecture.md)** — design rationale and request flow
 - **[docs/troubleshooting.md](docs/troubleshooting.md)** — failure modes and fixes
 

@@ -21,9 +21,17 @@ application container on the private Docker network.
                 └─────────────┘             └─────────────┘
 ```
 
-After this layer lands, Odoo's host ports (`8069`, `8072`) are no
-longer published — nginx is the only thing the host exposes
-(`80`, `443`).
+This nginx is **optional and env-gated**. It runs only in the
+internal-proxy deployment modes — `PROXY_DRIVER=internal` /
+`COMPOSE_PROFILES=internal`. In external-proxy mode it stays off and
+your own nginx fronts the stack instead (see
+[../docs/deployment-modes.md](../docs/deployment-modes.md)).
+
+When it runs, nginx publishes the real entry ports
+(`APP_HTTP_PORT`/`APP_HTTPS_PORT`, default `80`/`443`). Odoo itself is
+published only to the host loopback (`127.0.0.1:8069` / `:8072`) — not
+reachable off-box — and nginx reaches it over the private Docker
+network, not via those loopback ports.
 
 ## File structure
 
@@ -87,16 +95,18 @@ will fail to start.
 
 ### 2. Set your domain (optional)
 
-In `conf.d/odoo.conf`, the `server_name` is `_` (catch-all). For a
-production deployment, replace it with your real domain so nginx
-won't accidentally answer for hostnames you don't own:
+In `conf.d/odoo.conf`, the `server_name` is `_` (catch-all), which
+answers for any hostname — fine for a single-app box. On a shared host,
+replace it with your real domain so nginx won't answer for hostnames you
+don't own:
 
 ```nginx
 server_name odoo.example.com;
 ```
 
-The `DOMAIN` value in `.env` is informational for now; it gets used
-by the ACME sidecar that lands in v0.5.
+The `APP_DOMAIN` value in `.env` drives the self-signed cert SAN
+(`install.sh`) and the URL the scripts print; it's also used by the ACME
+sidecar that lands in v0.5.
 
 ### 3. Bring the stack up
 

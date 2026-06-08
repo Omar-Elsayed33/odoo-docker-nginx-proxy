@@ -83,7 +83,9 @@ compose up -d
 
 # ─── Wait for health ────────────────────────────────────────────────
 log_step "Waiting for services to become healthy"
-for svc in db pgbouncer odoo nginx; do
+# Mode-aware: external-proxy mode has no nginx service. is_running
+# guards each name, so anything not in the active mode is skipped.
+for svc in $(stack_services); do
     if is_running "$svc"; then
         log_info "waiting for $svc..."
         wait_healthy "$svc" 180
